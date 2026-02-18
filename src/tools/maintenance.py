@@ -4,7 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from db import QueueStateError, ack_memory_log_item, take_memory_log_item
-from runtime import get_runtime_context
+from runtime import locked_runtime_context
 
 
 class TakeMemoryLogItem(BaseModel):
@@ -47,11 +47,11 @@ def _parse_tags(tags_json: str | None) -> list[str]:
 
 def take_memory_log() -> dict:
     """Maintenance tool: take one pending log item. Fails if another is in_flight."""
-    ctx = get_runtime_context()
-    try:
-        row = take_memory_log_item(ctx.conn)
-    except QueueStateError as exc:
-        raise RuntimeError(str(exc)) from exc
+    with locked_runtime_context() as ctx:
+        try:
+            row = take_memory_log_item(ctx.conn)
+        except QueueStateError as exc:
+            raise RuntimeError(str(exc)) from exc
     if row is None:
         return TakeMemoryLogResponse(item=None).model_dump()
     item = TakeMemoryLogItem(
@@ -71,15 +71,15 @@ def ack_memory_log(
     error: str | None = None,
 ) -> dict:
     """Maintenance tool: ack currently in_flight item to terminal state."""
-    ctx = get_runtime_context()
     request = AckMemoryLogRequest(log_id=log_id, status=status, error=error)
-    try:
-        result = ack_memory_log_item(
-            conn=ctx.conn,
-            log_id=request.log_id,
-            status=request.status,
-            error=request.error,
-        )
-    except QueueStateError as exc:
-        raise RuntimeError(str(exc)) from exc
+    with locked_runtime_context() as ctx:
+        try:
+            result = ack_memory_log_item(
+                conn=ctx.conn,
+                log_id=request.log_id,
+                status=request.status,
+                error=request.error,
+            )
+        except QueueStateError as exc:
+            raise RuntimeError(str(exc)) from exc
     return AckMemoryLogResponse(**result).model_dump()

@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from db import delete_memory_vector, upsert_memory_vector
-from runtime import get_runtime_context
+from runtime import locked_runtime_context
 
 
 class CreateMemoryRequest(BaseModel):
@@ -98,26 +98,25 @@ def create_memory(
 ) -> dict:
     """Maintenance tool: create persistent memory with vector embedding."""
     request = CreateMemoryRequest(content=content, tags=tags or [], source=source, log_id=log_id)
-    ctx = get_runtime_context()
+    with locked_runtime_context() as ctx:
+        embedding = ctx.embedding_provider.embed_text(request.content)
+        now = _now_iso()
+        memory_id = str(uuid.uuid4())
 
-    embedding = ctx.embedding_provider.embed_text(request.content)
-    now = _now_iso()
-    memory_id = str(uuid.uuid4())
-
-    ctx.conn.execute("BEGIN IMMEDIATE")
-    try:
-        ctx.conn.execute(
-            """
-            INSERT INTO memories(id, content, source, tags_json, version, created_at, updated_at)
-            VALUES (?, ?, ?, ?, 1, ?, ?)
-            """,
-            (memory_id, request.content, request.source, json.dumps(request.tags), now, now),
-        )
-        upsert_memory_vector(ctx.conn, memory_id=memory_id, embedding=embedding)
-        ctx.conn.commit()
-    except Exception:
-        ctx.conn.rollback()
-        raise
+        ctx.conn.execute("BEGIN IMMEDIATE")
+        try:
+            ctx.conn.execute(
+                """
+                INSERT INTO memories(id, content, source, tags_json, version, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 1, ?, ?)
+                """,
+                (memory_id, request.content, request.source, json.dumps(request.tags), now, now),
+            )
+            upsert_memory_vector(ctx.conn, memory_id=memory_id, embedding=embedding)
+            ctx.conn.commit()
+        except Exception:
+            ctx.conn.rollback()
+            raise
 
     return CreateMemoryResponse(
         memory_id=memory_id,
@@ -143,83 +142,82 @@ def update_memory(
         source=source,
         expected_version=expected_version,
     )
-    ctx = get_runtime_context()
-
-    row = ctx.conn.execute(
-        """
-        SELECT id, content, source, tags_json, version
-        FROM memories
-        WHERE id = ?
-        """,
-        (request.memory_id,),
-    ).fetchone()
-    if row is None:
-        raise RuntimeError(f"Memory not found: {request.memory_id}")
-
-    current_version = int(row["version"])
-    if request.expected_version is not None and request.expected_version != current_version:
-        raise RuntimeError(
-            f"Version mismatch for memory {request.memory_id}: "
-            f"expected {request.expected_version}, found {current_version}."
-        )
-
-    current_content = str(row["content"])
-    current_source = row["source"]
-    current_tags = _parse_tags(row["tags_json"])
-
-    next_content = request.content if request.content is not None else current_content
-    next_source = request.source if request.source is not None else current_source
-    next_tags = request.tags if request.tags is not None else current_tags
-
-    content_changed = next_content != current_content
-    source_changed = next_source != current_source
-    tags_changed = next_tags != current_tags
-    any_changed = content_changed or source_changed or tags_changed
-
-    if not any_changed:
-        updated_at_row = ctx.conn.execute(
-            "SELECT updated_at FROM memories WHERE id = ?",
+    with locked_runtime_context() as ctx:
+        row = ctx.conn.execute(
+            """
+            SELECT id, content, source, tags_json, version
+            FROM memories
+            WHERE id = ?
+            """,
             (request.memory_id,),
         ).fetchone()
-        return UpdateMemoryResponse(
-            memory_id=request.memory_id,
-            version=current_version,
-            updated_at=str(updated_at_row["updated_at"]) if updated_at_row else _now_iso(),
-        ).model_dump()
+        if row is None:
+            raise RuntimeError(f"Memory not found: {request.memory_id}")
 
-    embedding = None
-    if content_changed:
-        embedding = ctx.embedding_provider.embed_text(next_content)
+        current_version = int(row["version"])
+        if request.expected_version is not None and request.expected_version != current_version:
+            raise RuntimeError(
+                f"Version mismatch for memory {request.memory_id}: "
+                f"expected {request.expected_version}, found {current_version}."
+            )
 
-    next_version = current_version + 1
-    now = _now_iso()
+        current_content = str(row["content"])
+        current_source = row["source"]
+        current_tags = _parse_tags(row["tags_json"])
 
-    ctx.conn.execute("BEGIN IMMEDIATE")
-    try:
-        updated = ctx.conn.execute(
-            """
-            UPDATE memories
-            SET content = ?, source = ?, tags_json = ?, version = ?, updated_at = ?
-            WHERE id = ? AND version = ?
-            """,
-            (
-                next_content,
-                next_source,
-                json.dumps(next_tags),
-                next_version,
-                now,
-                request.memory_id,
-                current_version,
-            ),
-        )
-        if updated.rowcount != 1:
-            raise RuntimeError(f"Concurrent update detected for memory {request.memory_id}.")
-        if content_changed and embedding is not None:
-            upsert_memory_vector(ctx.conn, memory_id=request.memory_id, embedding=embedding)
-        ctx.conn.commit()
-    except Exception:
-        ctx.conn.rollback()
-        raise
+        next_content = request.content if request.content is not None else current_content
+        next_source = request.source if request.source is not None else current_source
+        next_tags = request.tags if request.tags is not None else current_tags
+
+        content_changed = next_content != current_content
+        source_changed = next_source != current_source
+        tags_changed = next_tags != current_tags
+        any_changed = content_changed or source_changed or tags_changed
+
+        if not any_changed:
+            updated_at_row = ctx.conn.execute(
+                "SELECT updated_at FROM memories WHERE id = ?",
+                (request.memory_id,),
+            ).fetchone()
+            return UpdateMemoryResponse(
+                memory_id=request.memory_id,
+                version=current_version,
+                updated_at=str(updated_at_row["updated_at"]) if updated_at_row else _now_iso(),
+            ).model_dump()
+
+        embedding = None
+        if content_changed:
+            embedding = ctx.embedding_provider.embed_text(next_content)
+
+        next_version = current_version + 1
+        now = _now_iso()
+
+        ctx.conn.execute("BEGIN IMMEDIATE")
+        try:
+            updated = ctx.conn.execute(
+                """
+                UPDATE memories
+                SET content = ?, source = ?, tags_json = ?, version = ?, updated_at = ?
+                WHERE id = ? AND version = ?
+                """,
+                (
+                    next_content,
+                    next_source,
+                    json.dumps(next_tags),
+                    next_version,
+                    now,
+                    request.memory_id,
+                    current_version,
+                ),
+            )
+            if updated.rowcount != 1:
+                raise RuntimeError(f"Concurrent update detected for memory {request.memory_id}.")
+            if content_changed and embedding is not None:
+                upsert_memory_vector(ctx.conn, memory_id=request.memory_id, embedding=embedding)
+            ctx.conn.commit()
+        except Exception:
+            ctx.conn.rollback()
+            raise
 
     return UpdateMemoryResponse(
         memory_id=request.memory_id,
@@ -231,26 +229,25 @@ def update_memory(
 def delete_memory(memory_id: str) -> dict:
     """Maintenance tool: delete persistent memory and its vector."""
     request = DeleteMemoryRequest(memory_id=memory_id)
-    ctx = get_runtime_context()
+    with locked_runtime_context() as ctx:
+        ctx.conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = ctx.conn.execute(
+                "SELECT id FROM memories WHERE id = ?",
+                (request.memory_id,),
+            ).fetchone()
+            if row is None:
+                ctx.conn.commit()
+                return DeleteMemoryResponse(memory_id=request.memory_id, deleted=False).model_dump()
 
-    ctx.conn.execute("BEGIN IMMEDIATE")
-    try:
-        row = ctx.conn.execute(
-            "SELECT id FROM memories WHERE id = ?",
-            (request.memory_id,),
-        ).fetchone()
-        if row is None:
+            delete_memory_vector(ctx.conn, memory_id=request.memory_id)
+            ctx.conn.execute(
+                "DELETE FROM memories WHERE id = ?",
+                (request.memory_id,),
+            )
             ctx.conn.commit()
-            return DeleteMemoryResponse(memory_id=request.memory_id, deleted=False).model_dump()
-
-        delete_memory_vector(ctx.conn, memory_id=request.memory_id)
-        ctx.conn.execute(
-            "DELETE FROM memories WHERE id = ?",
-            (request.memory_id,),
-        )
-        ctx.conn.commit()
-    except Exception:
-        ctx.conn.rollback()
-        raise
+        except Exception:
+            ctx.conn.rollback()
+            raise
 
     return DeleteMemoryResponse(memory_id=request.memory_id, deleted=True).model_dump()

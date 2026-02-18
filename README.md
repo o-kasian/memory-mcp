@@ -80,7 +80,7 @@ uv pip install -e .
 
 ```bash
 uv build
-pip install dist/memory_mcp-0.1.0-py3-none-any.whl
+pip install dist/memory_mcp-0.1.1-py3-none-any.whl
 ```
 
 ## Fast Startup (Recommended)

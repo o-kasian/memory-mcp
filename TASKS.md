@@ -108,7 +108,7 @@
 
 - [ ] Confirm `uvx` entrypoint works from clean environment.
 - [ ] Run lint/type checks in CI (tests deferred for now).
-- [ ] Tag v0.1.0 once core checklist is complete.
+- [ ] Tag v0.1.1 once core checklist is complete.
 
 ## Decisions (Documented)
 

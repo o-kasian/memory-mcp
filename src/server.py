@@ -19,8 +19,11 @@ from tools import (
 
 def build_server() -> FastMCP:
     settings = load_settings()
-    conn = connect_db(settings.memory_db_path)
-    init_db(conn, embedding_dim=settings.memory_embedding_dim)
+    init_conn = connect_db(settings.memory_db_path)
+    try:
+        init_db(init_conn, embedding_dim=settings.memory_embedding_dim)
+    finally:
+        init_conn.close()
     embedding_provider = OpenAIEmbeddingProvider(
         api_key=settings.openai_api_key,
         base_url=settings.openai_base_url,
@@ -28,7 +31,7 @@ def build_server() -> FastMCP:
     )
     set_runtime_context(
         RuntimeContext(
-            conn=conn,
+            db_path=settings.memory_db_path,
             embedding_provider=embedding_provider,
             max_search_k=settings.memory_max_search_k,
         )

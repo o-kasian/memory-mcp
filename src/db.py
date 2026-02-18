@@ -51,11 +51,13 @@ def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def connect_db(db_path: Path) -> sqlite3.Connection:
+def connect_db(db_path: Path, *, load_vec_extension: bool = False) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    if load_vec_extension:
+        _load_sqlite_vec(conn)
     return conn
 
 
