@@ -1,6 +1,7 @@
 # memory-mcp
 
 **Disclaimer: This codebase was generated with Codex assistance.**
+
 **Disclaimer: This project was created for personal use; you may use, modify, and distribute it as you like (MIT), but no support is provided.**
 
 Local Memory MCP server with:
